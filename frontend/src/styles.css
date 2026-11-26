@@ -327,7 +327,15 @@ tr:hover td { background: #f2f4f7; }
 
 .audit-search input { min-width: 320px; }
 .audit-deny td { background: #fdf6f4; }
+.audit-suspect td { background: #fdf1ef; }
 .audit-note { font-size: 0.82rem; word-break: break-all; max-width: 520px; }
+
+/* 摘要证据挂接 / 探针列 */
+.digest-attach { margin-top: 0.3rem; font-size: 0.74rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0.2rem; align-items: center; }
+.digest-attach .tag { font-size: 0.68rem; padding: 0.02rem 0.3rem; }
+.probe-cell { white-space: nowrap; }
+.receipt-hooks { margin-top: 0.25rem; font-size: 0.8rem; display: flex; flex-wrap: wrap; gap: 0.2rem; align-items: center; }
+.receipt-hooks .tag { font-size: 0.72rem; }
 
 @media (max-width: 860px) {
   .audit-search input { min-width: 180px; }

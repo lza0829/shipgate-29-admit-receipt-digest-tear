@@ -61,13 +61,25 @@ export default function Audit() {
                 key={r.编号}
                 data-testid={`audit-row-${r.编号}`}
                 data-action={r.动作}
-                className={String(r.动作 || '').includes('拒绝') ? 'audit-deny' : ''}
+                data-evidence-ok={r.evidence_ok === undefined ? '' : (r.evidence_ok ? '1' : '0')}
+                className={String(r.动作 || '').includes('拒绝') ? 'audit-deny' : (r.成功存疑 ? 'audit-suspect' : '')}
               >
                 <td>{r.时间}</td>
                 <td>{r.类别}</td>
-                <td>{r.动作}</td>
+                <td>
+                  {r.动作}
+                  {r.成功存疑 && <span className="tag tag-bad" data-testid="audit-suspect" style={{ marginLeft: 4 }}>成功存疑</span>}
+                </td>
                 <td>{r.关联编号 || '-'}</td>
-                <td className="audit-note">{r.备注}</td>
+                <td className="audit-note">
+                  {r.备注}
+                  {r.成功存疑 && (
+                    <div className="cell-warn" data-testid="audit-suspect-reason">证据缺口：{r.存疑原因}</div>
+                  )}
+                  {r.证据缺口 && r.证据缺口.length > 0 && !r.成功存疑 && (
+                    <div className="cell-warn">证据缺口：{r.证据缺口.join('、')}</div>
+                  )}
+                </td>
               </tr>
             ))}
             {rows.length === 0 && (

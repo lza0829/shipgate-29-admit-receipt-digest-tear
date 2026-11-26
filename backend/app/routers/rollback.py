@@ -1,12 +1,13 @@
 from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from app.db import db, row_to_dict
+from app.db import db
 from app.services.common import (
     active_rollback_window,
     audit,
     get_release,
     now_str,
+    present_release,
     set_app_env_version,
     upsert_instance,
 )
@@ -50,4 +51,5 @@ def rollback(release_id: int, body: RollbackIn):
             (now, r["app_id"], r["current_env_id"], body.目标版本, release_id),
         )
         audit(conn, "回滚", release_id, f"回滚到{body.目标版本}", body.备注)
-        return row_to_dict(get_release(conn, release_id))
+        # 详情旁读与列表/总览同一读模型：回滚单同样要带摘要证据，不能裸返数据行。
+        return present_release(get_release(conn, release_id), conn)

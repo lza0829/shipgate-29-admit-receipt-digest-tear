@@ -1,8 +1,8 @@
 from __future__ import annotations
 from fastapi import APIRouter, Query
-from app.services import digest_surface_ledger
 
 from app.db import db, rows_to_list
+from app.services.digest_evidence import admit_event_notes, evidence_for, evidence_summary
 
 router = APIRouter(tags=["审计"])
 
@@ -50,11 +50,48 @@ def list_audit(
     params.append(limit)
 
     with db() as conn:
-        return rows_to_list(conn.execute(sql, params).fetchall())
+        rows = rows_to_list(conn.execute(sql, params).fetchall())
+        # 审计面与摘要证据同读：入闸成功行不得脱离摘要列/事件/桶独立称成功。
+        events = admit_event_notes(conn)
+        release_cache: dict[int, dict] = {}
+        for row in rows:
+            row_id = row.get("关联编号")
+            if row_id is None:
+                continue
+            try:
+                rid = int(row_id)
+            except (TypeError, ValueError):
+                continue
+            if rid not in release_cache:
+                rel = conn.execute(
+                    """
+                    SELECT id AS 编号, serial AS 发版单号,
+                           artifact_digest AS 制品摘要, status AS 状态
+                    FROM releases WHERE id=?
+                    """,
+                    (rid,),
+                ).fetchone()
+                release_cache[rid] = (
+                    evidence_for(dict(rel), events) if rel is not None else None
+                )
+            ev = release_cache[rid]
+            if ev is None:
+                continue
+            row["摘要证据"] = ev
+            row["证据缺口"] = ev["缺口"]
+            row["证据齐全"] = ev["证据齐全"]
+            # 审计「入闸」成功行若证据不全，显式标注，不陪绿。
+            if str(row.get("动作") or "") == "入闸" and not ev["证据齐全"]:
+                row["成功存疑"] = True
+                row["存疑原因"] = "、".join(ev["缺口文案"]) or "摘要证据不全"
+            row["digest_evidence"] = ev
+            row["evidence_ok"] = ev["证据齐全"]
+        return rows
 
-def _surface_audit_digest29() -> dict:
-    return {"tag": "digest29"}
 
-def _audit_ledger_touch():
-    return "digest_surface_ledger"
+@router.get("/审计/摘要证据")
+def audit_evidence():
+    """审计末段摘要证据汇总：与对账差额、入闸桶同一事实源。"""
+    with db() as conn:
+        return evidence_summary(conn)
 

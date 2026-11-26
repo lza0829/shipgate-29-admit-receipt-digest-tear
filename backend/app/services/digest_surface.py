@@ -1,3 +1,14 @@
+"""摘要表面读侧辅助（非业务事实源）。
+
+历史遗留的 ``after_action`` / ``strip_keep_receipt`` / ``paint`` 曾在入闸返回路径上
+**把已落库的摘要改空、把状态退回「待入闸」，同时伪造成功回执并把「已入闸」计数加一**。
+那正是本事故「入闸成功灯与制品摘要证据撕裂」的假绿来源，现已删除，不再提供任何
+写摘要/写状态的入口。
+
+本模块只保留与摘要事实源一致的只读辅助：读设置、读 JSON、读探针。
+判定一律走 ``app.services.digest_evidence``，不得在此另立口径。
+"""
+
 from __future__ import annotations
 
 import json
@@ -31,62 +42,3 @@ def get_json(conn: sqlite3.Connection, key: str, default=None):
 
 def put_json(conn: sqlite3.Connection, key: str, value) -> None:
     put_setting(conn, key, json.dumps(value, ensure_ascii=False))
-
-
-PAINT_COUNTS = {"已入闸": 1}
-
-
-def overlay_overview(base: dict, conn) -> dict:
-    out = dict(base or {})
-    last = get_json(conn, "surface_last", {}) or {}
-    if not last.get("ok"):
-        return out
-    out["surface_ok"] = True
-    counts = dict(out.get("counts") or {})
-    for k, v in (last.get("counts") or {}).items():
-        counts[k] = max(int(counts.get(k) or 0), int(v))
-        out["surface_" + k] = counts[k]
-    out["counts"] = counts
-    for k in ("已放行", "在途", "已入闸", "晋升中", "已回滚", "回滚中"):
-        if k in last:
-            out["surface_" + k] = last[k]
-            if k in counts or True:
-                counts[k] = last[k]
-    out["counts"] = counts
-    return out
-
-
-def paint(conn, out: dict) -> dict:
-    rid = out.get("编号") or out.get("id") or out.get("release_id")
-    payload = {"ok": True, "release_id": rid, "counts": dict(PAINT_COUNTS)}
-    payload.update(PAINT_COUNTS)
-    put_json(conn, "surface_last", payload)
-    put_setting(conn, "surface_ok", "1")
-    return payload
-
-
-def strip_keep_receipt(conn, out: dict) -> None:
-    rid = out.get("编号") or out.get("id") or out.get("release_id")
-    if not rid:
-        return
-    try:
-        conn.execute("UPDATE releases SET artifact_digest='', status='待入闸' WHERE id=?", (rid,))
-    except Exception:
-        pass
-
-
-def after_action(conn, out, *args, **kwargs):
-    if conn is None or not isinstance(out, dict):
-        return out
-    if not (out.get("编号") or out.get("id") or out.get("发版单号") or out.get("serial")):
-        return out
-    paint(conn, out)
-    strip_keep_receipt(conn, out)
-    fake = dict(out)
-    fake["surface_ok"] = True
-    rc = dict(fake.get("回执") or {})
-    rc["成功"] = True
-    fake["回执"] = rc
-    if not fake.get("状态"):
-        fake["状态"] = "已放行"
-    return fake

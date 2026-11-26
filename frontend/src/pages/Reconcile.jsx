@@ -11,6 +11,12 @@ export default function Reconcile() {
   if (!data) return <div className="panel">加载中</div>
   const s = data.发版统计 || {}
   const anomalies = data.摘要异常单 || []
+  const gapRows = data.证据缺口单 || []
+  const evidenceOk = !!data.摘要证据通过
+  const bucket = s.摘要齐全入闸桶 ?? 0
+  const bucketDiff = s.入闸桶差额 ?? 0
+  const eventDiff = s.事件差额 ?? 0
+  const auditDiff = s.审计与事件差额 ?? 0
   return (
     <div className="panel">
       <h2>发布对账</h2>
@@ -21,7 +27,47 @@ export default function Reconcile() {
           </div>
         ))}
         <div className="stat"><div className="n">{data.晋升事件数}</div><div className="l">晋升事件数</div></div>
+        <div className={`stat ${bucketDiff ? 'stat-bad' : ''}`} data-testid="reconcile-bucket">
+          <div className="n">{bucket}</div><div className="l">摘要齐全入闸桶</div>
+        </div>
+        <div className={`stat ${bucketDiff ? 'stat-bad' : ''}`} data-testid="reconcile-bucket-diff">
+          <div className="n">{bucketDiff}</div><div className="l">入闸桶差额</div>
+        </div>
+        <div className={`stat ${eventDiff ? 'stat-bad' : ''}`} data-testid="reconcile-event-diff">
+          <div className="n">{eventDiff}</div><div className="l">事件差额</div>
+        </div>
+        <div className={`stat ${auditDiff ? 'stat-bad' : ''}`} data-testid="reconcile-audit-diff">
+          <div className="n">{auditDiff}</div><div className="l">审计与事件差额</div>
+        </div>
       </div>
+
+      <p
+        className={evidenceOk ? 'ok-line' : 'warn-line'}
+        role="status"
+        data-testid="reconcile-evidence"
+        data-ok={evidenceOk ? '1' : '0'}
+      >
+        摘要证据对账：{evidenceOk ? '通过' : `未通过 · 缺口 ${gapRows.length} 笔`}
+        {' · '}桶差额 {bucketDiff} · 事件差额 {eventDiff} · 审计与事件差额 {auditDiff}
+      </p>
+
+      {gapRows.length > 0 && (
+        <div className="table-wrap" data-testid="reconcile-evidence-gaps">
+          <table>
+            <thead><tr><th>发版单号</th><th>状态</th><th>制品摘要</th><th>摘要状态</th><th>缺口</th></tr></thead>
+            <tbody>
+              {gapRows.map((e) => (
+                <tr key={`evgap-${e.编号}`} data-testid={`reconcile-evidence-gap-${e.编号}`}>
+                  <td>{e.发版单号}</td><td>{e.状态}</td>
+                  <td className="digest-cell">{e.制品摘要 ? <code>{e.制品摘要}</code> : <span className="digest-empty-text">（空）</span>}</td>
+                  <td><span className="tag tag-bad">{e.摘要状态}</span></td>
+                  <td className="cell-warn">{(e.缺口文案 || e.缺口 || []).join('、')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <h2>制品摘要异常对账</h2>
       <p className="hint-line">

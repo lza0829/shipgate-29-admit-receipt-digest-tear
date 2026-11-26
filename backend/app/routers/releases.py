@@ -1,6 +1,5 @@
 from __future__ import annotations
 import sqlite3
-from app.services import digest_surface
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -25,6 +24,12 @@ from app.services.digest_gate import (
     normalize_digest,
     resolve_admit_digest,
     validate_digest_text,
+)
+from app.services.digest_evidence import (
+    DIGEST_EVIDENCE_GAP,
+    GAP_LABELS,
+    evidence_summary,
+    probe_for_release,
 )
 
 router = APIRouter(tags=["发版单"])
@@ -108,13 +113,13 @@ def _merge_create(body: ReleaseIn) -> tuple[int, str, str]:
 def list_releases():
     with db() as conn:
         rows = conn.execute(RELEASE_SELECT + " ORDER BY r.id DESC").fetchall()
-        return present_releases(rows)
+        return present_releases(rows, conn)
 
 
 @router.get("/发版单/{release_id}")
 def one_release(release_id: int):
     with db() as conn:
-        return present_release(get_release(conn, release_id))
+        return present_release(get_release(conn, release_id), conn)
 
 
 @router.post("/发版单")
@@ -143,7 +148,7 @@ def create_release(body: ReleaseIn):
         )
         rid = cur.lastrowid
         audit(conn, "发版单", rid, "申请发版", serial)
-        return present_release(get_release(conn, rid))
+        return present_release(get_release(conn, rid), conn)
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +209,7 @@ def _save_digest(release_id: int, body: DigestIn | None):
                  "当前数据版本": nowrow["revision"] if nowrow else None},
             )
         audit(conn, "发版单", release_id, "补制品摘要", final_digest)
-        return present_release(get_release(conn, release_id))
+        return present_release(get_release(conn, release_id), conn)
 
 
 @router.post("/发版单/{release_id}/摘要")
@@ -306,6 +311,36 @@ router.add_api_route(
 router.add_api_route(
     "/releases/{release_id}", patch_release, methods=["PATCH", "PUT"],
     name="release_digest_save_en_generic",
+)
+
+
+# ---------------------------------------------------------------------------
+# 摘要探针：与入闸成功灯同一事实源。总览/对账/审计面都可回查。
+# ---------------------------------------------------------------------------
+@router.get("/摘要探针")
+def digest_probe():
+    """全站摘要证据探针：ok=false 即存在「摘要/事件/桶/审计」撕裂。"""
+    with db() as conn:
+        return evidence_summary(conn)
+
+
+router.add_api_route(
+    "/digest/probe", digest_probe, methods=["GET"], name="digest_probe_en"
+)
+
+
+@router.get("/发版单/{release_id}/摘要探针")
+def digest_probe_one(release_id: int):
+    with db() as conn:
+        probe = probe_for_release(conn, release_id)
+        if probe is None:
+            raise HTTPException(404, "发版单不存在")
+        return probe
+
+
+router.add_api_route(
+    "/releases/{release_id}/digest/probe", digest_probe_one, methods=["GET"],
+    name="digest_probe_one_en",
 )
 
 
@@ -414,7 +449,26 @@ def admit(release_id: int, body: DigestIn | None = None):
                 )
 
             audit(conn, "发版单", release_id, "入闸", f"{serial}；制品摘要={final_digest}")
-            result = present_release(get_release(conn, release_id))
+
+            # 4) 同事务证据重放：成功必须能由「摘要列 ∪ 入闸事件 ∪ 齐全桶 ∪ 审计」
+            #    当场重放。这里回读的是**刚落库的真实行与真实审计**，不是刚拼的字符串；
+            #    任一处对不上（例如并发写把摘要改空、审计没落），整笔退回；
+            #    db() 上下文在异常时回滚，不会留下「已入闸但摘要空」的半截成功。
+            replayed = present_release(get_release(conn, release_id), conn)
+            if (
+                not replayed["证据齐全"]
+                or not replayed["摘要齐全入闸"]
+                or not replayed["摘要证据"]["事件摘要一致"]
+            ):
+                gaps = replayed["证据缺口"]
+                raise GateError(
+                    DIGEST_EVIDENCE_GAP,
+                    "入闸证据自检未过，整笔退回："
+                    + "、".join(GAP_LABELS.get(g, g) for g in gaps),
+                    409,
+                    {"缺口": gaps, "摘要证据": replayed["摘要证据"]},
+                )
+            result = replayed
         return result
 
     except GateError as exc:
@@ -451,4 +505,4 @@ def set_pipeline(release_id: int, body: PipelineIn):
             (body.流水线, release_id),
         )
         audit(conn, "发版单", release_id, "流水线回执", body.流水线)
-        return present_release(get_release(conn, release_id))
+        return present_release(get_release(conn, release_id), conn)

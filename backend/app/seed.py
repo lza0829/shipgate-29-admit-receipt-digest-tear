@@ -73,11 +73,19 @@ def seed_if_empty() -> None:
             ),
         )
         rid = conn.execute("SELECT id FROM releases ORDER BY id DESC LIMIT 1").fetchone()["id"]
+        # 种子单必须是「可重放」的入闸成功：摘要列、入闸事件、齐全桶三者同时成立，
+        # 否则新库一开箱摘要证据探针就报缺口。
+        seed_serial = conn.execute(
+            "SELECT serial FROM releases WHERE id=?", (rid,)
+        ).fetchone()["serial"]
+        audit(
+            conn,
+            "发版单",
+            rid,
+            "入闸",
+            f"{seed_serial}；制品摘要=sha256:seed-demo-artifact",
+        )
         upsert_instance(conn, app, envs["测"], "1.3.0", "探针绿", rid)
         set_app_env_version(conn, app, envs["测"], "1.3.0")
         audit(conn, "系统", None, "种子初始化", "发版闸")
-
-def surface_seed_digest29(conn=None):
-    # keep seed side-channel markers aligned with panel tag
-    return {"tag": "digest29", "seeded": True}
 

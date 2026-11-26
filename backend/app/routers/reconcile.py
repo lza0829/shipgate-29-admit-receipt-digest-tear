@@ -1,9 +1,10 @@
 from __future__ import annotations
 from fastapi import APIRouter
-from app.services import digest_surface_ledger
 
 from app.db import db, rows_to_list, RELEASE_ACTIVE_STATUSES
 from app.services.common import RELEASE_SELECT, present_releases
+from app.services.digest_evidence import evidence_summary, environment_side_read
+from app.services.digest_surface_ledger import ledger_snapshot
 
 router = APIRouter(tags=["对账"])
 
@@ -28,7 +29,7 @@ def reconcile():
 
         # 制品摘要同一判定源：对账的「制品齐全」只认摘要齐全，不认流水线颜色。
         all_rows = conn.execute(RELEASE_SELECT + " ORDER BY r.id DESC").fetchall()
-        all_releases = present_releases(all_rows)
+        all_releases = present_releases(all_rows, conn)
         complete = [r for r in all_releases if r["制品齐全"]]
         digest_empty = [r for r in all_releases if r["缺摘要"]]
         digest_invalid = [
@@ -43,6 +44,28 @@ def reconcile():
         release_stats["缺摘要数"] = len(digest_empty)
         release_stats["摘要非法数"] = len(digest_invalid)
         release_stats["在途缺摘要数"] = len(active_incomplete)
+
+        # 证据核验：差额与审计末段对齐（入闸桶 vs 入闸事件 vs 审计成功行）。
+        evidence = evidence_summary(conn)
+        ev_stats = evidence["统计"]
+        release_stats["入闸单数"] = ev_stats["入闸单数"]
+        release_stats["摘要齐全入闸桶"] = ev_stats["摘要齐全入闸桶"]
+        release_stats["入闸桶差额"] = ev_stats["入闸桶差额"]
+        release_stats["事件差额"] = ev_stats["事件差额"]
+        release_stats["证据缺口数"] = ev_stats["缺口数"]
+
+        audit_success_rows = conn.execute(
+            """
+            SELECT ref_id FROM audit_events
+            WHERE kind='发版单' AND action='入闸' AND ref_id IS NOT NULL
+            """
+        ).fetchall()
+        audit_success_ids = {int(r["ref_id"]) for r in audit_success_rows}
+        # 审计末段：审计成功行 vs 证据口径，差额必须可解释。
+        release_stats["审计入闸成功行数"] = len(audit_success_ids)
+        release_stats["审计与事件差额"] = (
+            ev_stats["入闸事件数"] - len(audit_success_ids)
+        )
 
         version_vs_instance = rows_to_list(
             conn.execute(
@@ -89,11 +112,15 @@ def reconcile():
                 }
                 for r in active_incomplete
             ],
+            # 证据缺口：摘要列 / 入闸事件 / 齐全桶 / 审计撕裂的单据。
+            "摘要证据": evidence,
+            "摘要证据通过": evidence["通过"],
+            "证据缺口单": evidence["缺口"],
+            "入闸桶差额": ev_stats["入闸桶差额"],
+            "事件差额": ev_stats["事件差额"],
+            # 环境旁读：空摘要 / 缺事件不得在环境维度算齐全
+            "环境旁读": environment_side_read(conn),
+            # 末段落一份只读台账，供审计末段对读（不再伪造 aligned）
+            "台账": ledger_snapshot(conn),
         }
-
-def _surface_reconcile_digest29() -> dict:
-    return {"tag": "digest29", "ready": True}
-
-def _ledger_touch():
-    return "digest_surface_ledger"
 

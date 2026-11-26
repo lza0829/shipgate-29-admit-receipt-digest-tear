@@ -100,4 +100,4 @@ def promote(release_id: int, body: PromoteIn):
         set_app_env_version(conn, r["app_id"], to_env["id"], r["target_version"])
         upsert_instance(conn, r["app_id"], to_env["id"], r["target_version"], "探针绿", release_id)
         audit(conn, "晋升", release_id, f"晋升到{body.目标环境}", body.备注)
-        return present_release(get_release(conn, release_id))
+        return present_release(get_release(conn, release_id), conn)

@@ -19,8 +19,10 @@ export default function Releases() {
   // 每行的摘要草稿（未点保存前只是本地草稿，绝不展示成已保存）
   const [drafts, setDrafts] = useState({})
   const [rowMsg, setRowMsg] = useState({})
-  // 入闸回执：成功/失败都如实呈现，失败不绿
+  // 入闸回执：成功/失败都如实呈现，失败不绿；成功必须有摘要证据兜底
   const [receipt, setReceipt] = useState(null)
+  // 摘要证据探针（与入闸成功灯同一事实源）
+  const [probe, setProbe] = useState(null)
 
   const load = async () => {
     const list = await api('/发版单')
@@ -28,6 +30,7 @@ export default function Releases() {
     const a = await api('/应用')
     setApps(a)
     if (!appId && a[0]) setAppId(String(a[0].编号))
+    try { setProbe(await api('/摘要探针')) } catch { setProbe(null) }
   }
   useEffect(() => { load().catch((e) => setErr(e.message)) }, [])
 
@@ -80,10 +83,31 @@ export default function Releases() {
     const payload = draft ? { 制品摘要: draft } : {}
     try {
       const saved = await api(`/发版单/${r.编号}/入闸`, { method: 'POST', body: JSON.stringify(payload) })
+      // 成功灯必须能被摘要证据重放：摘要非空 + 摘要齐全 + 有挂接证据，
+      // 否则即便 HTTP 200 也不点绿，改为「证据缺口」红回执。
+      const evidence = saved.摘要证据 || saved.digest_evidence || null
+      const evidenceOk = !!(evidence && evidence.证据齐全)
+      const digestOk = saved.摘要状态 === '齐全' && !!saved.制品摘要
+      if (!evidenceOk || !digestOk) {
+        setReceipt({
+          编号: r.编号, 发版单号: r.发版单号, pending: false, ok: false,
+          code: (evidence && evidence.code) || 'DIGEST_EVIDENCE_GAP',
+          status: 200,
+          digest: saved.制品摘要,
+          缺口: (evidence && evidence.缺口) || (digestOk ? [] : ['DIGEST_EMPTY']),
+          message: `入闸回执证据不全，判为假绿：摘要${saved.摘要状态 || '未知'}${
+            evidence && evidence.缺口文案 && evidence.缺口文案.length
+              ? `；缺口：${evidence.缺口文案.join('、')}` : ''
+          }`,
+        })
+        load().catch(() => {})
+        return
+      }
       setReceipt({
         编号: r.编号, 发版单号: r.发版单号, pending: false, ok: true,
         code: '', 状态: saved.状态, 摘要状态: saved.摘要状态,
-        digest: saved.制品摘要, message: `入闸成功：${saved.发版单号} 当前状态「${saved.状态}」，制品摘要${saved.摘要状态}`,
+        digest: saved.制品摘要, 挂接: evidence.挂接,
+        message: `入闸成功：${saved.发版单号} 当前状态「${saved.状态}」，制品摘要${saved.摘要状态}`,
       })
       setDrafts((m) => ({ ...m, [r.编号]: '' }))
       load()
@@ -91,6 +115,7 @@ export default function Releases() {
       setReceipt({
         编号: r.编号, 发版单号: r.发版单号, pending: false, ok: false,
         code: e.code, status: e.status, message: e.message,
+        缺口: (e.data && (e.data.缺口 || e.data.gaps)) || [],
         replayable: e.code === 'REVISION_CONFLICT',
       })
       load().catch(() => {})
@@ -98,6 +123,7 @@ export default function Releases() {
   }
 
   const missingCount = useMemo(() => rows.filter((r) => r.状态 === '待入闸' && !r.制品齐全).length, [rows])
+  const gapRows = useMemo(() => rows.filter((r) => (r.证据缺口 || []).length > 0), [rows])
 
   return (
     <div className="panel">
@@ -117,7 +143,20 @@ export default function Releases() {
           </div>
           <div>{receipt.message}</div>
           {receipt.digest !== undefined && (
-            <div className="receipt-digest">回执摘要：{receipt.digest ? shortDigest(receipt.digest) : '（空）'}</div>
+            <div className="receipt-digest" data-testid="receipt-digest">
+              回执摘要：{receipt.digest ? shortDigest(receipt.digest) : '（空）'}
+            </div>
+          )}
+          {receipt.挂接 && (
+            <div className="receipt-hooks" data-testid="receipt-hooks">
+              证据挂接：
+              {Object.entries(receipt.挂接).map(([k, v]) => (
+                <span key={k} className={`tag ${v ? 'tag-ok' : 'tag-bad'}`} style={{ marginRight: 4 }}>{k}:{v ? '是' : '否'}</span>
+              ))}
+            </div>
+          )}
+          {receipt.缺口 && receipt.缺口.length > 0 && (
+            <div className="cell-warn" data-testid="receipt-gaps">证据缺口：{receipt.缺口.join('、')}</div>
           )}
           {receipt.replayable && (
             <div className="row" style={{ marginTop: 8 }}>
@@ -144,6 +183,28 @@ export default function Releases() {
         <button type="button" className="secondary" onClick={() => load().catch((e) => setErr(e.message))}>刷新</button>
       </div>
 
+      {probe && (
+        <p
+          className={probe.通过 ? 'ok-line' : 'warn-line'}
+          role="status"
+          data-testid="digest-probe"
+          data-ok={probe.通过 ? '1' : '0'}
+        >
+          摘要探针：{probe.通过 ? '通过' : '未通过'}
+          {' · '}入闸单 {probe.统计?.入闸单数 ?? 0}
+          {' · '}摘要齐全入闸桶 {probe.统计?.摘要齐全入闸桶 ?? 0}
+          {' · '}桶差额 {probe.统计?.入闸桶差额 ?? 0}
+          {probe.缺口数 > 0 && ` · 缺口 ${probe.缺口数} 笔`}
+        </p>
+      )}
+
+      {gapRows.length > 0 && (
+        <p className="warn-line" role="alert" data-testid="release-evidence-gap">
+          有 {gapRows.length} 张发版单摘要证据不全（摘要列 / 入闸事件 / 齐全桶 / 审计撕裂）：
+          {gapRows.map((r) => `${r.发版单号}(${r.证据缺口.join('、')})`).join('；')}
+        </p>
+      )}
+
       {missingCount > 0 && (
         <p className="warn-line" role="status" data-testid="release-missing-count">
           当前有 {missingCount} 张待入闸单缺制品摘要：缺摘要硬拒入闸，补齐后方可入闸。
@@ -156,6 +217,7 @@ export default function Releases() {
             <tr>
               <th>发版单号</th><th>应用</th><th>目标版本</th>
               <th className="col-digest">制品摘要（摘要区）</th>
+              <th>摘要探针</th>
               <th>状态</th><th>流水线</th><th>当前环境</th><th>操作</th>
             </tr>
           </thead>
@@ -192,6 +254,24 @@ export default function Releases() {
                       </div>
                     )}
                     {rowMsg[r.编号] && <div className="cell-msg">{rowMsg[r.编号]}</div>}
+                    {r.入闸证据挂接 && (
+                      <div className="digest-attach" data-testid={`digest-attach-${r.编号}`}>
+                        挂接：
+                        {Object.entries(r.入闸证据挂接).map(([k, v]) => (
+                          <span key={k} className={`tag ${v ? 'tag-ok' : 'tag-bad'}`} style={{ marginRight: 3 }}>{k}</span>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="probe-cell" data-testid={`digest-probe-${r.编号}`} data-ok={r.证据齐全 ? '1' : '0'}>
+                    {r.证据齐全
+                      ? <span className="tag tag-ok">证据齐全</span>
+                      : (
+                        <span className="tag tag-bad" title={(r.证据缺口 || []).join('、')}>
+                          缺口{(r.证据缺口 || []).length}
+                        </span>
+                      )}
+                    {r.摘要齐全入闸 && <span className="tag tag-ok" style={{ marginLeft: 4 }}>计桶</span>}
                   </td>
                   <td><span className={`status-pill status-${r.状态}`}>{r.状态}</span></td>
                   <td>

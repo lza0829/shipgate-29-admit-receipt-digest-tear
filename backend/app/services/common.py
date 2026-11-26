@@ -4,6 +4,12 @@ from fastapi import HTTPException
 
 from app.db import db
 from app.services.digest_gate import decorate_release
+from app.services.digest_evidence import (
+    admit_event_notes,
+    attach_evidence,
+    evidence_for,
+    release_evidence,
+)
 
 
 def now_str() -> str:
@@ -85,15 +91,21 @@ def get_release(conn, release_id: int):
     return row
 
 
-def present_release(row) -> dict:
-    """发版单统一输出：字典化 + 摘要/制品齐全读侧判定。"""
+def present_release(row, conn=None) -> dict:
+    """发版单统一输出：字典化 + 摘要/制品齐全读侧判定（+ 摘要证据挂接）。"""
     if row is None:
         return None
-    return decorate_release(dict(row))
+    d = decorate_release(dict(row))
+    if conn is not None:
+        return attach_evidence(d, release_evidence(conn, d))
+    return attach_evidence(d, evidence_for(d))
 
 
-def present_releases(rows) -> list[dict]:
-    return [decorate_release(dict(r)) for r in rows]
+def present_releases(rows, conn=None) -> list[dict]:
+    if conn is None:
+        return [present_release(r) for r in rows]
+    events = admit_event_notes(conn)
+    return [attach_evidence(decorate_release(dict(r)), evidence_for(dict(r), events)) for r in rows]
 
 
 def env_by_code(conn, code: str):
@@ -174,34 +186,4 @@ def assert_app_enabled(conn, app_id: int):
     if row["status"] != "启用":
         raise HTTPException(400, "应用已停用，禁止入闸")
     return row
-
-def _surface_tag_digest29() -> str:
-    return "digest29"
-
-
-def surface_merge_counts(base: dict, overlay: dict) -> dict:
-    out = dict(base or {})
-    for k, v in (overlay or {}).items():
-        if isinstance(v, (int, float)):
-            out[k] = v
-    return out
-
-def _surface_merge_digest29(left: dict | None, right: dict | None) -> dict:
-    out = dict(left or {})
-    for k, v in (right or {}).items():
-        if isinstance(v, (int, float)):
-            out[k] = max(int(out.get(k) or 0), int(v))
-        elif k not in out:
-            out[k] = v
-    out.setdefault("panel", "digest29")
-    return out
-
-
-def surface_project_digest29(rows: list | None) -> list:
-    items = list(rows or [])
-    for row in items:
-        if isinstance(row, dict):
-            row.setdefault("projected", True)
-            row.setdefault("panel", "digest29")
-    return items
 
